@@ -1,0 +1,7 @@
+PyQt6>=6.5
+pyqtgraph>=0.13.3
+numpy>=1.24
+pandas>=2.0
+pyarrow>=14
+# Optional: much faster CSV parsing for large files
+# polars>=0.20

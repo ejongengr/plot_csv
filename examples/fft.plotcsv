@@ -1,0 +1,55 @@
+{
+  "app": "run_plotcsv",
+  "version": "1.3",
+  "window": {
+    "x": 361,
+    "y": 371,
+    "width": 1540,
+    "height": 821,
+    "maximized": false,
+    "splitter": [
+      484,
+      1050
+    ]
+  },
+  "options": {
+    "timestamp": false,
+    "auto_fit": true,
+    "legend": true,
+    "dots": false,
+    "link_markers": false
+  },
+  "files": [
+    {
+      "path": "sine_10M.csv",
+      "checked": [
+        "value"
+      ],
+      "x_column": "time",
+      "no_header": false
+    },
+    {
+      "path": "cos_10M.csv",
+      "checked": [
+        "value"
+      ],
+      "x_column": "time",
+      "no_header": false
+    }
+  ],
+  "current_tab": 0,
+  "markers": [
+    {
+      "enabled": false,
+      "path": "sine_10M.csv",
+      "column": "time",
+      "position": 0.0
+    },
+    {
+      "enabled": false,
+      "path": "sine_10M.csv",
+      "column": "time",
+      "position": 0.0
+    }
+  ]
+}
