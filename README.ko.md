@@ -88,3 +88,7 @@ python gen_signals.py [--f-sig 10e6] [--fs 125e6] [--periods 10] [--amp 0.9] [--
 ## 참고
 
 - Ubuntu에서 개발·검증했습니다. Windows 전용 코드(`ctypes.windll`을 통한 작업표시줄 아이콘)는 예외 처리되어 있어 다른 플랫폼에서는 조용히 무시됩니다.
+
+## 라이선스
+
+[MIT](LICENSE)

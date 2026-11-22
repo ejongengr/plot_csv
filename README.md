@@ -88,3 +88,7 @@ Writes noisy `sine_*.csv` / `cos_*.csv` files for trying out the viewer.
 ## Notes
 
 - Developed and verified on Ubuntu. The Windows-specific code (taskbar icon via `ctypes.windll`) is guarded and falls back silently on other platforms.
+
+## License
+
+[MIT](LICENSE)
