@@ -13,6 +13,7 @@
 - Two draggable markers (red / blue) with X/Y and dX/dY readout
 - X axis from the row index or from any column, optional timestamp axis
 - Auto fit height (Y autoscale over the visible X range)
+- **Secondary (right) Y axis** (v2.2): right-click a column in the file tree and tick **Y Axis: Right** to plot curves with a different scale or unit against a second Y axis. The right axis appears only when needed, and the assignment is saved in `.plotcsv` project files
 - Save / open project files (`.plotcsv`) that remember files, checked columns, colors and window layout
 
 ### Large-file handling

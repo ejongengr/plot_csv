@@ -50,7 +50,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-__version__ = "2.1"
+__version__ = "2.2"
 APP_NAME = "run_plotcsv"
 
 _PROJECT_SUFFIX = ".plotcsv"
@@ -451,6 +451,21 @@ class CsvPlot(pg.PlotWidget):
         self.legend = self.addLegend(offset=(-25, 15), labelTextSize="8pt")
         self.legend.setVisible(False)
 
+        # Secondary (right) Y axis: a second ViewBox sharing the X axis, for
+        # curves whose scale/unit differs from the left-axis ones.
+        self.axis_of = {}           # (dataset_id, column) -> "L" | "R"
+        self.vb2 = pg.ViewBox()
+        self.vb2.setDefaultPadding(0.04)
+        self.plotItem.showAxis("right")
+        self.plotItem.scene().addItem(self.vb2)
+        self.plotItem.getAxis("right").linkToView(self.vb2)
+        self.vb2.setXLink(self.plotItem)
+        self.getViewBox().sigResized.connect(self._sync_vb2_geometry)
+        self._sync_vb2_geometry()
+        self.plotItem.hideAxis("right")
+        # The left grid already covers the plot; a second one just adds clutter.
+        self.plotItem.getAxis("right").setGrid(False)
+
         # Last known marker positions, so a drag can be turned into a delta.
         self._cursor_x = {}
         # Set while one marker is dragging the other, to stop them from
@@ -515,12 +530,14 @@ class CsvPlot(pg.PlotWidget):
             key = (dataset_id, name)
             curve = self.curves.pop(key, None)
             if curve is not None:
-                self.removeItem(curve)
+                self._detach_curve(curve, self.axis_of.get(key, "L"))
             self.visible.discard(key)
             self._color_overrides.pop(key, None)
+            self.axis_of.pop(key, None)
         del self.datasets[dataset_id]
         self._reindex_colors()
         self._rebuild_legend()
+        self._update_axes()
         if self.active_dataset_id == dataset_id:
             self.active_dataset_id = next(iter(self.datasets), None)
         fallback = next(iter(self.datasets), None)
@@ -672,11 +689,99 @@ class CsvPlot(pg.PlotWidget):
             curve = pg.PlotDataItem(
                 pen=pg.mkPen(self.color_for(dataset_id, name), width=1),
                 connect="finite")
-            self.addItem(curve)
+            self._attach_curve(curve, self.axis_of.get(key, "L"))
             curve.setData(ds["x_data"], ds["store"].get(name))
             self._apply_symbol(curve, dataset_id, name)
             self.curves[key] = curve
         return curve
+
+    # -- secondary (right) Y axis ------------------------------------------
+    def _sync_vb2_geometry(self):
+        self.vb2.setGeometry(self.getViewBox().sceneBoundingRect())
+        self.vb2.linkedViewChanged(self.getViewBox(), self.vb2.XAxis)
+
+    def _attach_curve(self, curve, side):
+        if side == "R":
+            self.vb2.addItem(curve)
+            # PlotItem only configures items it adds itself.
+            curve.setDownsampling(auto=True, method="peak")
+            curve.setClipToView(True)
+        else:
+            self.addItem(curve)
+
+    def _detach_curve(self, curve, side):
+        if side == "R":
+            self.vb2.removeItem(curve)
+        else:
+            self.removeItem(curve)
+
+    def set_axis(self, dataset_id, name, side):
+        """Put one column on the left ('L') or right ('R') Y axis."""
+        key = (dataset_id, name)
+        side = "R" if side == "R" else "L"
+        if key not in self.curves:
+            return
+        old = self.axis_of.get(key, "L")
+        if side == "L":
+            self.axis_of.pop(key, None)
+        else:
+            self.axis_of[key] = side
+        curve = self.curves.get(key)
+        if curve is not None and old != side:
+            # Reparenting a curve that holds data makes pyqtgraph compute its
+            # display dataset before the new ViewBox is resolvable (it raises
+            # inside a Qt callback), so move it empty and refill afterwards.
+            ds = self.datasets[dataset_id]
+            curve.setData([], [])
+            self._detach_curve(curve, old)
+            self._attach_curve(curve, side)
+            curve.setData(ds["x_data"], ds["store"].get(name))
+        for idx in (1, 2):
+            cur = self.cursors[idx]
+            if (cur["dataset_id"], cur["column"]) == key:
+                self._place_dot(idx)
+        # PlotItem.removeItem drops the curve's legend entry when it leaves.
+        self._rebuild_legend()
+        self._update_axes()
+        self.refit()
+
+    def _place_dot(self, idx):
+        """Keep a marker dot in the ViewBox of the axis its column lives on."""
+        cur = self.cursors[idx]
+        want = self.vb2 if self.axis_of.get(
+            (cur["dataset_id"], cur["column"]), "L") == "R" \
+            else self.getViewBox()
+        dot = cur["dot"]
+        current = dot.getViewBox()
+        if current is want:
+            return
+        if current is not None:
+            current.removeItem(dot)
+        want.addItem(dot, ignoreBounds=True)
+
+    def _update_axes(self):
+        """Show the right axis only when needed; label both from curve names."""
+        sides = {"L": [], "R": []}
+        for dataset_id, ds in self.datasets.items():
+            for name in ds["store"].columns:
+                key = (dataset_id, name)
+                if key in self.visible:
+                    sides[self.axis_of.get(key, "L")].append(key)
+        # PlotItem.updateGrid re-enables the right axis grid; keep it off.
+        self.plotItem.getAxis("right").setGrid(False)
+        if any(self.axis_of.get(k) == "R" for k in self.curves):
+            self.plotItem.showAxis("right")
+        else:
+            self.plotItem.hideAxis("right")
+        for side, axis_name in (("L", "left"), ("R", "right")):
+            keys = sides[side]
+            if not keys:
+                self.plotItem.getAxis(axis_name).setLabel(None)
+                continue
+            text = ", ".join(self._legend_label(d, n) for d, n in keys)
+            color = (self.label_color_for(*keys[0]).name()
+                     if len(keys) == 1 else None)
+            self.plotItem.getAxis(axis_name).setLabel(text, color=color)
 
     def set_visible(self, dataset_id, name, on):
         key = (dataset_id, name)
@@ -693,6 +798,7 @@ class CsvPlot(pg.PlotWidget):
                 curve.setVisible(False)
                 self.visible.discard(key)
                 self._rebuild_legend()
+        self._update_axes()
         self.refit()
 
     def _rebuild_legend(self):
@@ -761,27 +867,31 @@ class CsvPlot(pg.PlotWidget):
         self.setLabel("bottom", label)
         self.showGrid(x=True, y=True, alpha=0.3)
         self.plotItem.updateGrid()
+        self.plotItem.getAxis("right").setGrid(False)
 
     # -- scaling ------------------------------------------------------------
     def set_auto_fit(self, on):
         self.auto_fit = bool(on)
-        vb = self.getViewBox()
-        vb.setAutoVisible(y=self.auto_fit)
-        vb.enableAutoRange(axis=pg.ViewBox.YAxis, enable=self.auto_fit)
+        for vb in (self.getViewBox(), self.vb2):
+            vb.setAutoVisible(y=self.auto_fit)
+            vb.enableAutoRange(axis=pg.ViewBox.YAxis, enable=self.auto_fit)
 
     def refit(self):
         if self.auto_fit:
-            self.getViewBox().enableAutoRange(axis=pg.ViewBox.YAxis)
+            for vb in (self.getViewBox(), self.vb2):
+                vb.enableAutoRange(axis=pg.ViewBox.YAxis)
 
     def auto_range_x(self):
         """Fit the X axis to the data (keeps the default left/right padding)."""
         self.getViewBox().enableAutoRange(axis=pg.ViewBox.XAxis)
 
     def auto_range_y(self):
-        self.getViewBox().enableAutoRange(axis=pg.ViewBox.YAxis)
+        for vb in (self.getViewBox(), self.vb2):
+            vb.enableAutoRange(axis=pg.ViewBox.YAxis)
 
     def auto_range_both(self):
         self.getViewBox().enableAutoRange()
+        self.vb2.enableAutoRange(axis=pg.ViewBox.YAxis)
 
     # -- cursors ------------------------------------------------------------
     def set_cursor_enabled(self, idx, on):
@@ -852,6 +962,7 @@ class CsvPlot(pg.PlotWidget):
         cur = self.cursors[idx]
         cur["dataset_id"] = dataset_id
         cur["column"] = name
+        self._place_dot(idx)
         self._ensure_cursor_in_range(idx)
         self._cursor_changed(idx)
 
@@ -931,10 +1042,12 @@ class FileTree(QTreeWidget):
     noHeaderToggled = pyqtSignal(str, bool)        # dataset_id, on
     colorChangeRequested = pyqtSignal(str, str)    # dataset_id, column
     colorResetRequested = pyqtSignal(str, str)     # dataset_id, column
+    axisChangeRequested = pyqtSignal(str, str, str)  # dataset_id, column, "L"/"R"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._no_header = {}       # dataset_id -> bool
+        self._right_axis = set()   # (dataset_id, column) drawn on the right Y axis
         self._guard = False
         self.setHeaderHidden(True)
         self.setIconSize(QSize(_SWATCH_SIZE, _SWATCH_SIZE))
@@ -1002,6 +1115,13 @@ class FileTree(QTreeWidget):
     def index_of(self, dataset_id):
         item = self.find_file_item(dataset_id)
         return -1 if item is None else self.indexOfTopLevelItem(item)
+
+    def set_right_axis(self, dataset_id, column, on):
+        """Mirror the plot's axis assignment so the context menu shows it."""
+        if on:
+            self._right_axis.add((dataset_id, column))
+        else:
+            self._right_axis.discard((dataset_id, column))
 
     def no_header_for(self, dataset_id):
         return self._no_header.get(dataset_id, False)
@@ -1081,9 +1201,14 @@ class FileTree(QTreeWidget):
         menu = QMenu(self)
         color_action = None
         reset_color_action = None
+        axis_action = None
         if column_name is not None:
             color_action = menu.addAction("Change Color...")
             reset_color_action = menu.addAction("Reset Color")
+            axis_action = menu.addAction("Y Axis: Right")
+            axis_action.setCheckable(True)
+            axis_action.setChecked(
+                (dataset_id, column_name) in self._right_axis)
             menu.addSeparator()
         select_all_action = menu.addAction("Select All")
         unselect_all_action = menu.addAction("Unselect All")
@@ -1108,6 +1233,11 @@ class FileTree(QTreeWidget):
             self.colorChangeRequested.emit(dataset_id, column_name)
         elif chosen is reset_color_action:
             self.colorResetRequested.emit(dataset_id, column_name)
+        elif chosen is axis_action:
+            on = axis_action.isChecked()
+            self.set_right_axis(dataset_id, column_name, on)
+            self.axisChangeRequested.emit(dataset_id, column_name,
+                                          "R" if on else "L")
 
 
 # --------------------------------------------------------------------------- #
@@ -1315,6 +1445,7 @@ class MainWindow(QMainWindow):
         self.file_tree.noHeaderToggled.connect(self._reload_file)
         self.file_tree.colorChangeRequested.connect(self._change_curve_color)
         self.file_tree.colorResetRequested.connect(self._reset_curve_color)
+        self.file_tree.axisChangeRequested.connect(self.plot.set_axis)
         self.file_tree.currentItemChanged.connect(
             self._on_tree_current_changed)
         outer.addWidget(self.file_tree, 1)
@@ -1595,6 +1726,11 @@ class MainWindow(QMainWindow):
                 "x_column": self.plot.datasets[dataset_id]["x_column"],
                 "no_header": self.file_tree.no_header_for(dataset_id),
                 "colors": colors,
+                "axis": {
+                    name: "R"
+                    for name in self.plot.datasets[dataset_id]["store"].columns
+                    if self.plot.axis_of.get((dataset_id, name)) == "R"
+                },
             })
 
         markers = []
@@ -1806,6 +1942,12 @@ class MainWindow(QMainWindow):
             self._add_file(file_path, store, no_header=no_header)
             norm = self._norm_path(file_path)
             wanted = set(entry.get("checked", []))
+            # Axis first, so a curve is created on the right ViewBox when its
+            # checkbox is ticked below.
+            for name, side in entry.get("axis", {}).items():
+                if name in store.columns and side == "R":
+                    self.plot.set_axis(norm, name, "R")
+                    self.file_tree.set_right_axis(norm, name, True)
             for name in wanted:
                 self.file_tree.check_column(norm, name)
             for name, hex_color in entry.get("colors", {}).items():
@@ -1894,6 +2036,8 @@ class MainWindow(QMainWindow):
                 return
 
         self.plot.remove_dataset(dataset_id)
+        self.file_tree._right_axis = {
+            k for k in self.file_tree._right_axis if k[0] != dataset_id}
         self.file_tree.remove_file(dataset_id)
         self.file_tree.refresh_colors(self.plot)
         self._update_close_actions()
